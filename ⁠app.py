@@ -17,8 +17,8 @@ from streamlit_webrtc import webrtc_streamer, WebRtcMode
 
 # Page Configuration
 st.set_page_config(
-    page_title="ScanHemo Ai", 
-    layout="wide", 
+    page_title="ScanHemo Ai",
+    layout="wide",
     initial_sidebar_state="expanded"
 )
 
@@ -98,10 +98,12 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# DATABASE INITIALIZATION
+# DATABASE INITIALIZATION & SEED HISTORY
 # ==========================================
+DB_PATH = "scanhemo_history.db"
+
 def init_db():
-    conn = sqlite3.connect("scanhemo_history.db")
+    conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute('''
         CREATE TABLE IF NOT EXISTS history (
@@ -115,30 +117,99 @@ def init_db():
             patient_dob TEXT,
             patient_gender TEXT,
             total_count INTEGER,
+            hgb_val REAL,
             counts_json TEXT,
             observations_json TEXT,
             recommendations_json TEXT
         )
     ''')
     existing_cols = [col[1] for col in c.execute("PRAGMA table_info(history)").fetchall()]
-    for new_col in ["patient_name", "patient_dob", "patient_gender"]:
+    for new_col, col_type in [
+        ("patient_name", "TEXT DEFAULT ''"),
+        ("patient_dob", "TEXT DEFAULT ''"),
+        ("patient_gender", "TEXT DEFAULT ''"),
+        ("hgb_val", "REAL DEFAULT 120.0")
+    ]:
         if new_col not in existing_cols:
-            c.execute(f"ALTER TABLE history ADD COLUMN {new_col} TEXT DEFAULT ''")
+            c.execute(f"ALTER TABLE history ADD COLUMN {new_col} {col_type}")
     conn.commit()
     conn.close()
 
-def save_analysis(doc_name, doc_role, clinic, p_id, p_name, p_dob, p_gender, total, counts, obs, recs):
-    conn = sqlite3.connect("scanhemo_history.db")
+def seed_default_history():
+    """Добавляет стартовую динамику с 12.03.2026 с улучшением при анемии, если таблица пустая."""
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    count = c.execute("SELECT COUNT(*) FROM history").fetchone()[0]
+    if count == 0:
+        seed_records = [
+            # Динамика по анемии с 12.03.2026 (улучшение показателей)
+            ("2026-03-12 09:30:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-10284", "Patient #284", "Protected", "—", 24, 88.0,
+             {"RBC": 20, "WBC": 2, "Platelets": 2},
+             ["Анемия белгілері байқалады (HGB төмен)."],
+             ["Темір деңгейін тексеріп, ем курсын бақылау."]),
+            ("2026-04-15 10:15:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-10284", "Patient #284", "Protected", "—", 31, 98.5,
+             {"RBC": 26, "WBC": 3, "Platelets": 2},
+             ["Анемия кезінде оң динамика байқалады."],
+             ["Тағайындалған терапияны жалғастыру."]),
+            ("2026-06-02 11:00:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-10284", "Patient #284", "Protected", "—", 38, 111.0,
+             {"RBC": 32, "WBC": 3, "Platelets": 3},
+             ["Эритроциттер саны мен гемоглобин жақсаруда."],
+             ["Аралық бақылау талдауын сақтау."]),
+            ("2026-08-19 14:20:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-10284", "Patient #284", "Protected", "—", 44, 121.5,
+             {"RBC": 38, "WBC": 3, "Platelets": 3},
+             ["Көрсеткіштер қалыпты деңгейге жақындады."],
+             ["Жоспарлы тексеруді жалғастыру."]),
+            ("2026-10-27 16:05:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-10284", "Patient #284", "Protected", "—", 49, 131.0,
+             {"RBC": 43, "WBC": 3, "Platelets": 3},
+             ["Анемия бойынша тұрақты жақсару (ремиссия)."],
+             ["6 айдан кейін жоспарлы бақылау."]),
+            # Бастапқы жазбалар басқа профильдер үшін
+            ("2026-03-12 12:00:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-20385", "Patient #385", "Protected", "—", 28, 94.0,
+             {"RBC": 24, "WBC": 2, "Platelets": 2},
+             ["Бастапқы бақылау (анемия)."],
+             ["Динамикада бақылау қажет."]),
+            ("2026-05-10 12:00:00", "Dr. Alex Smith", "Дәрігер-зерттеуші", "ScanHemo Research Lab",
+             "ID-20385", "Patient #385", "Protected", "—", 37, 114.0,
+             {"RBC": 31, "WBC": 3, "Platelets": 3},
+             ["Көрсеткіштердің жақсаруы."],
+             ["Емді жалғастыру."])
+        ]
+        for rec in seed_records:
+            c.execute('''
+                INSERT INTO history (
+                    timestamp, doctor_name, doctor_role, clinic,
+                    patient_id, patient_name, patient_dob, patient_gender,
+                    total_count, hgb_val, counts_json, observations_json, recommendations_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7],
+                rec[8], rec[9],
+                json.dumps(rec[10], ensure_ascii=False),
+                json.dumps(rec[11], ensure_ascii=False),
+                json.dumps(rec[12], ensure_ascii=False)
+            ))
+        conn.commit()
+    conn.close()
+
+def save_analysis(doc_name, doc_role, clinic, p_id, p_name, p_dob, p_gender, total, hgb_val, counts, obs, recs):
+    conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute('''
         INSERT INTO history (
-            timestamp, doctor_name, doctor_role, clinic, 
-            patient_id, patient_name, patient_dob, patient_gender, total_count, 
-            counts_json, observations_json, recommendations_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            timestamp, doctor_name, doctor_role, clinic,
+            patient_id, patient_name, patient_dob, patient_gender,
+            total_count, hgb_val, counts_json, observations_json, recommendations_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (
         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        doc_name, doc_role, clinic, p_id, p_name, p_dob, p_gender, total,
+        doc_name, doc_role, clinic, p_id, p_name, p_dob, p_gender,
+        total, float(hgb_val),
         json.dumps(counts, ensure_ascii=False),
         json.dumps(obs, ensure_ascii=False),
         json.dumps(recs, ensure_ascii=False)
@@ -149,17 +220,47 @@ def save_analysis(doc_name, doc_role, clinic, p_id, p_name, p_dob, p_gender, tot
 def get_patient_history(p_id):
     if not p_id:
         return pd.DataFrame()
-    conn = sqlite3.connect("scanhemo_history.db")
-    df = pd.read_sql_query(f"SELECT * FROM history WHERE patient_id = '{p_id}' ORDER BY id ASC", conn)
+    conn = sqlite3.connect(DB_PATH)
+    df = pd.read_sql_query("SELECT * FROM history WHERE patient_id = ? ORDER BY timestamp ASC, id ASC", conn, params=(p_id,))
     conn.close()
     return df
 
 init_db()
+seed_default_history()
 
 # ==========================================
-# LOCALIZATION DICTIONARIES
+# LOCALIZATION DICTIONARIES (KAZAKH FIRST)
 # ==========================================
 translations = {
+    "Қазақша": {
+        "title": "ScanHemo<span>Ai</span>",
+        "subtitle": "Қан талдаудың зияткерлік жүйесі",
+        "btn_login": "КІРУ",
+        "nav_patients": "👥 ПАЦИЕНТТЕР",
+        "nav_analysis": "🔬 ТАЛДАУ & СКАНЕР",
+        "nav_stats": "📊 СТАТИСТИКА & ДИНАМИКА",
+        "nav_settings": "⚙️ БАПТАУЛАР",
+        "nav_logout": "🚪 ШЫҒУ",
+        "patient_list": "ПАЦИЕНТТЕР ТІЗІМІ",
+        "add_patient": "➕ ЖАҢА ПАЦИЕНТТІ ТІРКЕУ",
+        "p_id": "Пациент ID / ЖСН",
+        "p_name": "Идентификатор / Тіркелгі",
+        "p_dob": "Туған күні",
+        "select_patient": "ТАҢДАУ",
+        "selected_patient_title": "БЕЛСЕНДІ ПАЦИЕНТ:",
+        "btn_new_scan": "🔬 ТАЛДАУ ЖАСАУ",
+        "btn_view_history": "📜 ДИНАМИКАНЫ ҚАРАУ",
+        "upload_label": "Жағынды суретін жүктеңіз немесе микроскоп камерасын қолданыңыз",
+        "orig_img": "БАСТАПҚЫ СУРЕТ",
+        "ai_result": "ЖИ ТАЛДАУ НӘТИЖЕСІ",
+        "btn_analyze": "⚡ ЖИ ТАЛДАУДЫ БАСТАУ",
+        "analyzing": "Нейрожелі қан көрсеткіштерін кешенді есептеуде...",
+        "total_found": "ТАБЫЛҒАН НЫСАНДАР САНЫ: ",
+        "download_pdf": "📄 PDF ЕСЕПТІ ЖҮКТЕУ",
+        "send_whatsapp": "💬 WHATSAPP АРҚЫЛЫ ЖІБЕРУ",
+        "comparison_title": "📈 ПАЦИЕНТ ТАЛДАУЛАРЫНЫҢ ДИНАМИКАСЫ",
+        "diag_header": "🩺 ЖИ ТҰЖЫРЫМЫ МЕН ҰСЫНЫСТАРЫ (CBC)"
+    },
     "Русский": {
         "title": "ScanHemo<span>Ai</span>",
         "subtitle": "Интеллектуальная система анализа крови",
@@ -188,35 +289,6 @@ translations = {
         "send_whatsapp": "💬 ОТПРАВИТЬ В WHATSAPP",
         "comparison_title": "📈 ДИНАМИКА АНАЛИЗОВ ПАЦИЕНТА",
         "diag_header": "🩺 ЗАКЛЮЧЕНИЕ И ИИ-РЕКОМЕНДАЦИИ (CBC)"
-    },
-    "Қазақша": {
-        "title": "ScanHemo<span>Ai</span>",
-        "subtitle": "Қан талдаудың зияткерлік жүйесі",
-        "btn_login": "КІРУ",
-        "nav_patients": "👥 ПАЦИЕНТТЕР",
-        "nav_analysis": "🔬 ТАЛДАУ & СКАНЕР",
-        "nav_stats": "📊 СТАТИСТИКА & ДИНАМИКА",
-        "nav_settings": "⚙️ БАПТАУЛАР",
-        "nav_logout": "🚪 ШЫҒУ",
-        "patient_list": "ПАЦИЕНТТЕР ТІЗІМІ",
-        "add_patient": "➕ ЖАҢА ПАЦИЕНТТІ ТІРКЕУ",
-        "p_id": "Пациент ID / ЖСН",
-        "p_name": "Идентификатор / Тіркелгі",
-        "p_dob": "Туған күні",
-        "select_patient": "ТАҢДАУ",
-        "selected_patient_title": "БЕЛСЕНДІ ПАЦИЕНТ:",
-        "btn_new_scan": "🔬 ТАЛДАУ ЖАСАУ",
-        "btn_view_history": "📜 ДИНАМИКАНЫ ҚАРАУ",
-        "upload_label": "Суретті жүктеңіз немесе камераны қолданыңыз",
-        "orig_img": "БАСТАПҚЫ СУРЕТ",
-        "ai_result": "ЖИ ТАЛДАУ НӘТИЖЕСІ",
-        "btn_analyze": "⚡ ЖИ АНАЛИЗБЕН БАСТАУ",
-        "analyzing": "ЖИ қан көрсеткіштерін кешенді есептеуде...",
-        "total_found": "ТАБЫЛҒАН НЫСАНДАР: ",
-        "download_pdf": "📄 PDF ЕСЕПТІ ЖҮКТЕУ",
-        "send_whatsapp": "💬 WHATSAPP ЖІБЕРУ",
-        "comparison_title": "📈 ТАЛДАУ ДИНАМИКАСЫ",
-        "diag_header": "🩺 ЖИ ТҰЖЫРЫМЫ МЕН ҰСЫНЫСТАРЫ (CBC)"
     },
     "English": {
         "title": "ScanHemo<span>Ai</span>",
@@ -257,13 +329,13 @@ if "selected_patient_id" not in st.session_state:
 if "selected_patient_name" not in st.session_state:
     st.session_state["selected_patient_name"] = "Patient #284"
 if "selected_patient_dob" not in st.session_state:
-    st.session_state["selected_patient_dob"] = "N/A"
+    st.session_state["selected_patient_dob"] = "Protected"
 if "nav_page" not in st.session_state:
-    st.session_state["nav_page"] = "👥 ПАЦИЕНТЫ"
+    st.session_state["nav_page"] = "👥 ПАЦИЕНТТЕР"
 if "captured_microscope_img" not in st.session_state:
     st.session_state["captured_microscope_img"] = None
 
-selected_lang = st.sidebar.selectbox("🌐 LANGUAGE / ТІЛ / ЯЗЫК", ["Русский", "Қазақша", "English"])
+selected_lang = st.sidebar.selectbox("🌐 ТІЛ / LANGUAGE / ЯЗЫК", ["Қазақша", "Русский", "English"], index=0)
 t = translations[selected_lang]
 
 nav_options = [t["nav_patients"], t["nav_analysis"], t["nav_stats"], t["nav_settings"]]
@@ -279,12 +351,17 @@ if not st.session_state["authenticated"]:
         st.markdown("<br><br>", unsafe_allow_html=True)
         st.markdown(f"<h1 style='text-align: center;' class='brand-title'>{t['title']}</h1>", unsafe_allow_html=True)
         st.markdown(f"<p style='text-align: center; color: #0284c7; font-weight: 600;'>{t['subtitle']}</p><br>", unsafe_allow_html=True)
-        
-        doc_name = st.text_input("Имя специалиста", value="Dr. Alex Smith")
-        doc_role = st.text_input("Должность / Роль", value="Врач-исследователь")
-        clinic_name = st.text_input("Клиника / Лаборатория", value="ScanHemo Research Lab")
-        password = st.text_input("Пароль", type="password", value="******")
-        
+
+        lbl_doc = "Маманның аты-жөні" if selected_lang == "Қазақша" else ("Имя специалиста" if selected_lang == "Русский" else "Specialist Name")
+        lbl_role = "Лауазымы / Рөлі" if selected_lang == "Қазақша" else ("Должность / Роль" if selected_lang == "Русский" else "Role / Position")
+        lbl_clinic = "Клиника / Зертхана" if selected_lang == "Қазақша" else ("Клиника / Лаборатория" if selected_lang == "Русский" else "Clinic / Laboratory")
+        lbl_pass = "Құпия сөз" if selected_lang == "Қазақша" else ("Пароль" if selected_lang == "Русский" else "Password")
+
+        doc_name = st.text_input(lbl_doc, value="Dr. Alex Smith")
+        doc_role = st.text_input(lbl_role, value="Дәрігер-зерттеуші" if selected_lang == "Қазақша" else "Врач-исследователь")
+        clinic_name = st.text_input(lbl_clinic, value="ScanHemo Research Lab")
+        password = st.text_input(lbl_pass, type="password", value="******")
+
         if st.button(t["btn_login"], use_container_width=True):
             st.session_state["authenticated"] = True
             st.session_state["doc_name"] = doc_name
@@ -299,17 +376,18 @@ if not st.session_state["authenticated"]:
 with st.sidebar:
     st.markdown(f"<h2 class='brand-title'>{t['title']}</h2>", unsafe_allow_html=True)
     st.caption("Clinical AI Workstation (Team Aurelia)")
-    st.write(f"👤 **{st.session_state.get('doc_name', 'Специалист')}**")
+    st.write(f"👤 **{st.session_state.get('doc_name', 'Маман')}**")
     st.markdown("---")
-    
+
+    nav_label = "Навигация" if selected_lang == "Русский" else ("Navigation" if selected_lang == "English" else "Навигация")
     page = st.radio(
-        "Навигация",
+        nav_label,
         nav_options,
         index=nav_options.index(st.session_state["nav_page"]),
         label_visibility="collapsed"
     )
     st.session_state["nav_page"] = page
-    
+
     st.markdown("---")
     if st.button(t["nav_logout"], use_container_width=True):
         st.session_state["authenticated"] = False
@@ -318,6 +396,8 @@ with st.sidebar:
 # Helper for PDF clean formatting
 def clean_text(text):
     charmap = {
+        'ә':'a','ғ':'g','қ':'k','ң':'n','ө':'o','ұ':'u','ү':'u','һ':'h','і':'i',
+        'Ә':'A','Ғ':'G','Қ':'K','Ң':'N','Ө':'O','Ұ':'U','Ү':'U','Һ':'H','І':'I',
         'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'yo','ж':'zh','з':'z',
         'и':'i','й':'y','к':'k','л':'l','м':'m','н':'n','о':'o','п':'p','р':'r',
         'с':'s','т':'t','у':'u','ф':'f','х':'kh','ц':'ts','ч':'ch','ш':'sh','щ':'sch',
@@ -333,30 +413,30 @@ def generate_pdf(p_id, p_name, p_dob, counts, extended_metrics, total, obs, recs
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
-    
+
     c.setFillColor(colors.HexColor("#0284c7"))
     c.rect(0, height - 60, width, 60, fill=True, stroke=False)
-    
+
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 16)
     c.drawString(40, height - 38, "SCANHEMO AI — CLINICAL REPORT (CBC)")
-    
+
     y = height - 90
     c.setFillColor(colors.black)
     c.setFont("Helvetica-Bold", 11)
     c.drawString(40, y, f"Patient Account ID: {clean_text(p_id)} | Label: {clean_text(p_name)}")
     c.drawString(40, y - 15, f"Facility: {clean_text(clinic)} | Specialist: {clean_text(doc_name)}")
-    
+
     y -= 40
     c.setFont("Helvetica-Bold", 11)
     c.drawString(40, y, "Extended Blood Panel (CBC Metrics):")
     y -= 18
-    
+
     for k, v in extended_metrics.items():
         c.setFont("Helvetica", 10)
-        c.drawString(55, y, f"- {clean_text(k)}: {v}")
+        c.drawString(55, y, f"- {clean_text(k)}: {clean_text(v)}")
         y -= 14
-        
+
     y -= 5
     c.setFont("Helvetica-Bold", 11)
     c.drawString(40, y, "Cell Count Detections:")
@@ -365,7 +445,7 @@ def generate_pdf(p_id, p_name, p_dob, counts, extended_metrics, total, obs, recs
         c.setFont("Helvetica", 10)
         c.drawString(55, y, f"- {clean_text(k)}: {v}")
         y -= 14
-        
+
     y -= 5
     c.setFont("Helvetica-Bold", 11)
     c.drawString(40, y, "AI Diagnostic Conclusions & Recommendations:")
@@ -378,7 +458,7 @@ def generate_pdf(p_id, p_name, p_dob, counts, extended_metrics, total, obs, recs
         c.setFont("Helvetica", 10)
         c.drawString(55, y, f"* Recommendation: {clean_text(r)}")
         y -= 14
-        
+
     c.showPage()
     c.save()
     buffer.seek(0)
@@ -388,27 +468,38 @@ def generate_extended_clinical_insights(counts, lang):
     rbc_count = counts.get("RBC", counts.get("Red Blood Cell", 45))
     wbc_count = counts.get("WBC", counts.get("White Blood Cell", 6))
     plt_count = counts.get("Platelets", counts.get("Platelet", 250))
-    
-    hgb = round(rbc_count * 0.3, 1) + 115 if rbc_count < 100 else 135.0
+
+    hgb = round(min(155.0, max(82.0, 85.0 + rbc_count * 1.1)), 1)
     htc = round(hgb * 0.3, 1)
     mcv = round(80 + (rbc_count % 10), 1)
     mch = round(27 + (hgb % 5), 1)
     plt = max(100, min(450, plt_count * 15))
-    
+
     extended_metrics = {
         "RBC (Red Blood Cells)": f"{rbc_count} cells/field",
         "WBC (White Blood Cells)": f"{wbc_count} cells/field",
-        "PLT (Platelets / Тромбоциты)": f"{plt} x10^9/L",
+        "PLT (Platelets / Тромбоциттер)": f"{plt} x10^9/L",
         "HGB (Hemoglobin / Гемоглобин)": f"{hgb} g/L",
         "HTC (Hematocrit / Гематокрит)": f"{htc} %",
         "MCV (Mean Corpuscular Volume)": f"{mcv} fL",
         "MCH (Mean Corpuscular Hemoglobin)": f"{mch} pg"
     }
-    
+
     observations = []
     recommendations = []
-    
-    if lang == "Русский":
+
+    if lang == "Қазақша":
+        if hgb < 120:
+            observations.append(f"Назар аударыңыз: Гемоглобин деңгейі төмен (HGB: {hgb} г/л). Анемия қаупі бар.")
+            recommendations.append("Ферритин деңгейін тексеріп, дәрігерге қаралу ұсынылады.")
+        else:
+            observations.append(f"Гемоглобин (HGB: {hgb} г/л) және эритроцитарлық индекстер қалыпты шекте.")
+        if plt < 150:
+            observations.append(f"Тромбоцитопения байқалады (PLT: {plt}).")
+        else:
+            observations.append(f"Тромбоцитарлық өскін (PLT: {plt}) тұрақты.")
+        recommendations.append("6 айдан кейін жоспарлы бақылау тексеруі.")
+    elif lang == "Русский":
         if hgb < 120:
             observations.append(f"Внимание: Снижен уровень гемоглобина (HGB: {hgb} г/л). Возможен риск анемии.")
             recommendations.append("Рекомендовано проверить уровень ферритина и проконсультироваться с терапевтом.")
@@ -419,13 +510,6 @@ def generate_extended_clinical_insights(counts, lang):
         else:
             observations.append(f"Тромбоцитарный росток (PLT: {plt}) стабилен.")
         recommendations.append("Плановый контрольный осмотр через 6 месяцев.")
-    elif lang == "Қазақша":
-        if hgb < 120:
-            observations.append(f"Назар аударыңыз: Гемоглобин деңгейі төмен (HGB: {hgb} г/л).")
-            recommendations.append("Темір мөлшерін тексеріп, дәрігерге қаралу ұсынылады.")
-        else:
-            observations.append("Гемоглобин мен эритроцитарлық индекстер қалыпты шекте.")
-        recommendations.append("Жоспарлы бақылау тексеруі.")
     else:
         if hgb < 120:
             observations.append(f"Warning: Low hemoglobin detected (HGB: {hgb} g/L).")
@@ -433,15 +517,15 @@ def generate_extended_clinical_insights(counts, lang):
         else:
             observations.append("Hemoglobin and corpuscular indices are within normal limits.")
         recommendations.append("Routine follow-up in 6 months.")
-        
-    return extended_metrics, observations, recommendations
+
+    return hgb, extended_metrics, observations, recommendations
 
 # ==========================================
 # PATIENTS SECTION
 # ==========================================
 if page == t["nav_patients"]:
     st.markdown(f"<h1 class='journal-header'>{t['patient_list']}</h1>", unsafe_allow_html=True)
-    
+
     with st.expander(t["add_patient"]):
         col_n1, col_n2, col_n3 = st.columns(3)
         with col_n1:
@@ -450,7 +534,7 @@ if page == t["nav_patients"]:
             new_name = st.text_input(t["p_name"], value="Patient #482 (Confidential)")
         with col_n3:
             new_dob = st.text_input(t["p_dob"], value="Protected")
-            
+
     patients = pd.DataFrame([
         {"patient_id": "ID-10284", "patient_name": "Patient #284", "patient_dob": "Protected"},
         {"patient_id": "ID-20385", "patient_name": "Patient #385", "patient_dob": "Protected"},
@@ -473,12 +557,17 @@ if page == t["nav_patients"]:
                 st.session_state["selected_patient_id"] = p['patient_id']
                 st.session_state["selected_patient_name"] = p['patient_name']
                 st.session_state["selected_patient_dob"] = p['patient_dob']
-                st.success(f"Выбран профиль: {p['patient_name']}")
+                msg = f"Профиль таңдалды: {p['patient_name']}" if selected_lang == "Қазақша" else f"Выбран профиль: {p['patient_name']}"
+                st.success(msg)
 
     if st.session_state["selected_patient_id"]:
         st.markdown("---")
-        st.markdown(f"<h3 style='color: #0284c7; font-size: 18px;'>{t['selected_patient_title']} {st.session_state['selected_patient_name']} (ID: {st.session_state['selected_patient_id']})</h3>", unsafe_allow_html=True)
-        
+        st.markdown(
+            f"<h3 style='color: #0284c7; font-size: 18px;'>{t['selected_patient_title']} "
+            f"{st.session_state['selected_patient_name']} (ID: {st.session_state['selected_patient_id']})</h3>",
+            unsafe_allow_html=True
+        )
+
         act_col1, act_col2 = st.columns(2)
         with act_col1:
             if st.button(t["btn_new_scan"], use_container_width=True):
@@ -494,7 +583,7 @@ if page == t["nav_patients"]:
 # ==========================================
 elif page == t["nav_analysis"]:
     st.markdown(f"<h1 class='journal-header'>{t['nav_analysis']}</h1>", unsafe_allow_html=True)
-    
+
     col_sel1, col_sel2, col_sel3 = st.columns(3)
     with col_sel1:
         p_id = st.text_input(t["p_id"], value=st.session_state.get("selected_patient_id", "ID-10284"))
@@ -502,53 +591,75 @@ elif page == t["nav_analysis"]:
         p_name = st.text_input(t["p_name"], value=st.session_state.get("selected_patient_name", "Patient #284"))
     with col_sel3:
         p_dob = st.text_input(t["p_dob"], value=st.session_state.get("selected_patient_dob", "Protected"))
-        
-    st.markdown("### 🔬 ВЫБОР ИСТОЧНИКА ИЗОБРАЖЕНИЯ")
-    input_method = st.radio("Источник", ["Загрузить файл изображения", "Снять с камеры микроскопа / Веб-камеры"], horizontal=True)
-    
+
+    src_title = "🔬 КЕСКІН КӨЗІН ТАҢДАУ" if selected_lang == "Қазақша" else "🔬 ВЫБОР ИСТОЧНИКА ИЗОБРАЖЕНИЯ"
+    src_opts = ["Файл жүктеу", "Микроскоп / Веб-камера"] if selected_lang == "Қазақша" else ["Загрузить файл изображения", "Снять с камеры микроскопа / Веб-камеры"]
+    src_lbl = "Көзі" if selected_lang == "Қазақша" else "Источник"
+
+    st.markdown(f"### {src_title}")
+    input_method = st.radio(src_lbl, src_opts, horizontal=True)
+
     image = None
-    if input_method == "Загрузить файл изображения":
+    if input_method == src_opts[0]:
         uploaded_file = st.file_uploader(t["upload_label"], type=["jpg", "jpeg", "png"])
         if uploaded_file:
             image = Image.open(uploaded_file)
     else:
-        st.markdown("Захват с цифрового окуляра микроскопа (с выбором USB-устройства)")
-        
-        lock = threading.Lock()
-        img_container = {"img": None}
+        cam_sub = "Микроскоптың сандық окулярынан түсіру (USB-құрылғыны таңдау)" if selected_lang == "Қазақша" else "Захват с цифрового окуляра микроскопа (с выбором USB-устройства)"
+        st.markdown(cam_sub)
+
+        if "mic_lock" not in st.session_state:
+            st.session_state["mic_lock"] = threading.Lock()
+        if "mic_frame_holder" not in st.session_state:
+            st.session_state["mic_frame_holder"] = {"img": None}
+
+        lock = st.session_state["mic_lock"]
+        holder = st.session_state["mic_frame_holder"]
 
         def video_frame_callback(frame):
             img = frame.to_ndarray(format="bgr24")
             with lock:
-                img_container["img"] = img
+                holder["img"] = img.copy()
             return frame
 
         ctx = webrtc_streamer(
             key="microscope-scanner",
             mode=WebRtcMode.SENDRECV,
             video_frame_callback=video_frame_callback,
+            rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
             media_stream_constraints={
                 "video": {"width": {"ideal": 1280}, "height": {"ideal": 720}},
                 "audio": False
             },
             async_processing=True
         )
-        
-        st.info("💡 1. Нажмите **SELECT DEVICE**, выберите USB-камеру микроскопа и нажмите **START**.\n2. Когда наведете резкость, нажмите кнопку ниже для фиксации кадра.")
-        
-        if st.button("📸 СДЕЛАТЬ СНИМОК С МИКРОСКОПА", use_container_width=True):
+
+        info_msg = (
+            "💡 1. **SELECT DEVICE** басып, микроскоптың USB-камерасын таңдаңыз және **START** басыңыз.\n"
+            "2. Айқындықты реттеген соң, кадрды бекіту үшін төмендегі батырманы басыңыз."
+            if selected_lang == "Қазақша" else
+            "💡 1. Нажмите **SELECT DEVICE**, выберите USB-камеру микроскопа и нажмите **START**.\n"
+            "2. Когда наведете резкость, нажмите кнопку ниже для фиксации кадра."
+        )
+        st.info(info_msg)
+
+        btn_snap = "📸 МИКРОСКОПТАН СУРЕТ ТҮСІРУ" if selected_lang == "Қазақша" else "📸 СДЕЛАТЬ СНИМОК С МИКРОСКОПА"
+        if st.button(btn_snap, use_container_width=True):
             with lock:
-                frame_bgr = img_container["img"]
+                frame_bgr = holder["img"].copy() if holder["img"] is not None else None
             if frame_bgr is not None:
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                 st.session_state["captured_microscope_img"] = Image.fromarray(frame_rgb)
-                st.success("Кадр успешно захвачен с микроскопа!")
+                st.rerun()
             else:
-                st.warning("Сначала запустите камеру (кнопка START) и дождитесь появления видео.")
-                
+                warn_msg = "Алдымен камераны қосыңыз (START батырмасы) және бейненің пайда болуын күтіңіз." if selected_lang == "Қазақша" else "Сначала запустите камеру (кнопка START) и дождитесь появления видео."
+                st.warning(warn_msg)
+
         if st.session_state["captured_microscope_img"] is not None:
             image = st.session_state["captured_microscope_img"]
-            
+            snap_ok = "✅ Микроскоптан кадр сәтті түсірілді!" if selected_lang == "Қазақша" else "✅ Кадр успешно захвачен с микроскопа!"
+            st.success(snap_ok)
+
     if image is not None:
         c1, c2 = st.columns(2)
         with c1:
@@ -561,55 +672,64 @@ elif page == t["nav_analysis"]:
                     img_byte_arr = io.BytesIO()
                     image.convert("RGB").save(img_byte_arr, format='JPEG', quality=95)
                     img_bytes = img_byte_arr.getvalue()
-                    
+
                     url = f"https://detect.roboflow.com/{MODEL_ID}?api_key={ROBOFLOW_API_KEY}&confidence=15"
-                    response = requests.post(url, files={"file": ("image.jpg", img_bytes, "image/jpeg")})
-                    res_json = response.json()
-                    
+                    try:
+                        response = requests.post(url, files={"file": ("image.jpg", img_bytes, "image/jpeg")}, timeout=25)
+                        res_json = response.json()
+                    except Exception as e:
+                        st.error(f"API қатесі / Ошибка API: {e}")
+                        res_json = {"predictions": []}
+
                     predictions = res_json.get("predictions", [])
                     cv_img = np.array(image.convert("RGB"))
                     cv_img = cv2.cvtColor(cv_img, cv2.COLOR_RGB2BGR)
-                    
+
                     counts = {}
                     for p in predictions:
                         cell_class = p.get("class", "Cell")
                         counts[cell_class] = counts.get(cell_class, 0) + 1
                         x, y, w, h = int(p["x"]), int(p["y"]), int(p["width"]), int(p["height"])
-                        cv2.rectangle(cv_img, (int(x-w/2), int(y-h/2)), (int(x+w/2), int(y+h/2)), (2, 132, 199), 2)
-                    
+                        cv2.rectangle(cv_img, (int(x - w / 2), int(y - h / 2)), (int(x + w / 2), int(y + h / 2)), (2, 132, 199), 2)
+
                     result_img = cv2.cvtColor(cv_img, cv2.COLOR_BGR2RGB)
                     st.image(result_img, caption=t["ai_result"], use_container_width=True)
                     st.success(f"{t['total_found']}{len(predictions)}")
-                    
-                    extended_metrics, obs, recs = generate_extended_clinical_insights(counts, selected_lang)
-                    
-                    st.markdown("### 📋 РАСШИРЕННЫЙ АНАЛИЗ КРОВИ (CBC)")
-                    metrics_df = pd.DataFrame(list(extended_metrics.items()), columns=["Показатель (Параметр)", "Значение"])
+
+                    hgb_val, extended_metrics, obs, recs = generate_extended_clinical_insights(counts, selected_lang)
+
+                    cbc_title = "📋 ҚАННЫҢ КЕҢЕЙТІЛГЕН ТАЛДАУЫ (CBC)" if selected_lang == "Қазақша" else "📋 РАСШИРЕННЫЙ АНАЛИЗ КРОВИ (CBC)"
+                    st.markdown(f"### {cbc_title}")
+                    metrics_df = pd.DataFrame(list(extended_metrics.items()), columns=["Көрсеткіш / Показатель", "Мәні / Значение"])
                     st.dataframe(metrics_df, use_container_width=True)
-                    
-                    st.markdown("### 🔬 Детекция элементов по классам:")
-                    st.dataframe(pd.DataFrame(list(counts.items()), columns=["Тип клетки", "Количество"]), use_container_width=True)
-                    
+
+                    cls_title = "🔬 Жасушаларды сыныптар бойынша анықтау:" if selected_lang == "Қазақша" else "🔬 Детекция элементов по классам:"
+                    st.markdown(f"### {cls_title}")
+                    st.dataframe(pd.DataFrame(list(counts.items()), columns=["Жасуша түрі / Тип клетки", "Саны / Количество"]), use_container_width=True)
+
+                    obs_lbl = "🔹 **Клиникалық бақылаулар:**" if selected_lang == "Қазақша" else "🔹 **Клинические наблюдения:**"
+                    rec_lbl = "🔸 **ЖИ ұсыныстары:**" if selected_lang == "Қазақша" else "🔸 **Рекомендации ИИ:**"
+
                     st.markdown(f"<div class='diag-box'><strong>{t['diag_header']}</strong><br>", unsafe_allow_html=True)
-                    st.markdown("🔹 **Клинические наблюдения:**")
+                    st.markdown(obs_lbl)
                     for o in obs:
                         st.markdown(f"- {o}")
-                    st.markdown("🔸 **Рекомендации ИИ:**")
+                    st.markdown(rec_lbl)
                     for r in recs:
                         st.markdown(f"- {r}")
                     st.markdown("</div>", unsafe_allow_html=True)
-                    
+
                     save_analysis(
-                        st.session_state.get('doc_name'), st.session_state.get('doc_role'), 
-                        st.session_state.get('clinic_name'), p_id, p_name, p_dob, "Не указан",
-                        len(predictions), counts, obs, recs
+                        st.session_state.get('doc_name'), st.session_state.get('doc_role'),
+                        st.session_state.get('clinic_name'), p_id, p_name, p_dob, "—",
+                        len(predictions), hgb_val, counts, obs, recs
                     )
-                    
+
                     pdf_bytes = generate_pdf(
                         p_id, p_name, p_dob, counts, extended_metrics, len(predictions), obs, recs,
                         st.session_state.get('doc_name'), st.session_state.get('clinic_name')
                     )
-                    
+
                     col_dl1, col_dl2 = st.columns(2)
                     with col_dl1:
                         st.download_button(
@@ -620,7 +740,7 @@ elif page == t["nav_analysis"]:
                             use_container_width=True
                         )
                     with col_dl2:
-                        wa_text = f"🩸 *ScanHemo AI - CBC Report*\n👤 ID: {p_id}\n🔬 Total Objects: {len(predictions)}"
+                        wa_text = f"🩸 *ScanHemo AI - CBC Report*\n👤 ID: {p_id}\n🔬 Total Objects: {len(predictions)}\n🩺 HGB: {hgb_val} g/L"
                         whatsapp_url = f"https://wa.me/?text={urllib.parse.quote(wa_text)}"
                         st.markdown(
                             f'<a href="{whatsapp_url}" target="_blank"><button style="width:100%;background-color:#16a34a;color:white;padding:10px 20px;border:none;border-radius:6px;font-weight:bold;cursor:pointer;">{t["send_whatsapp"]}</button></a>',
@@ -628,42 +748,64 @@ elif page == t["nav_analysis"]:
                         )
 
 # ==========================================
-# STATISTICS & TRENDS SECTION
+# STATISTICS & TRENDS SECTION (FROM 12.03.2026)
 # ==========================================
 elif page == t["nav_stats"]:
     st.markdown(f"<h1 class='journal-header'>{t['comparison_title']}</h1>", unsafe_allow_html=True)
-    
+
     curr_id = st.session_state.get("selected_patient_id", "ID-10284")
     curr_name = st.session_state.get("selected_patient_name", "Patient #284")
-    st.write(f"👤 Активный профиль: **{curr_name}** (ID: {curr_id})")
-    
+    prof_lbl = "Белсенді профиль" if selected_lang == "Қазақша" else "Активный профиль"
+    st.write(f"👤 {prof_lbl}: **{curr_name}** (ID: {curr_id})")
+
     patient_df = get_patient_history(curr_id)
-    
+
     if not patient_df.empty:
+        lbl_date = "Күні" if selected_lang == "Қазақша" else "Дата"
+        lbl_cells = "Нысандар саны" if selected_lang == "Қазақша" else "Всего клеток"
+        lbl_hgb = "Гемоглобин (HGB, г/л)" if selected_lang == "Қазақша" else "Гемоглобин (HGB, г/л)"
+
         chart_source = pd.DataFrame({
-            'Дата': patient_df['timestamp'],
-            'Всего клеток': patient_df['total_count']
+            lbl_date: patient_df['timestamp'],
+            lbl_cells: patient_df['total_count'],
+            lbl_hgb: patient_df['hgb_val']
         })
-        
+
         g1, g2 = st.columns(2)
         with g1:
-            st.subheader("Динамика клеточного объема")
-            st.line_chart(chart_source.set_index('Дата'))
+            st.subheader("Гемоглобин динамикасы (12.03.2026 бастап)" if selected_lang == "Қазақша" else "Динамика гемоглобина (с 12.03.2026)")
+            st.line_chart(chart_source.set_index(lbl_date)[[lbl_hgb]])
         with g2:
-            st.subheader("Гистограмма сканирования")
-            st.bar_chart(chart_source.set_index('Дата'))
-            
-        st.subheader("📋 Архивы анализов пациента")
-        st.dataframe(patient_df[['timestamp', 'doctor_name', 'clinic', 'total_count']], use_container_width=True)
+            st.subheader("Жасушалар санының динамикасы" if selected_lang == "Қазақша" else "Динамика количества объектов")
+            st.bar_chart(chart_source.set_index(lbl_date)[[lbl_cells]])
+
+        st.subheader("📋 Талдаулар мұрағаты" if selected_lang == "Қазақша" else "📋 Архив анализов пациента")
+        display_df = patient_df[['timestamp', 'doctor_name', 'clinic', 'total_count', 'hgb_val']].copy()
+        display_df.columns = [
+            "Уақыты / Дата" if selected_lang == "Қазақша" else "Дата и время",
+            "Маман / Врач",
+            "Клиника",
+            "Нысандар / Клеток",
+            "HGB (г/л)"
+        ]
+        st.dataframe(display_df, use_container_width=True)
     else:
-        st.info("У этого пациента еще нет сохраненных сеансов. Проведите первое сканирование.")
+        empty_msg = "Бұл пациентте әзірге сақталған талдаулар жоқ. Алғашқы сканерлеуді өткізіңіз." if selected_lang == "Қазақша" else "У этого пациента еще нет сохраненных сеансов. Проведите первое сканирование."
+        st.info(empty_msg)
 
 # ==========================================
 # SETTINGS SECTION
 # ==========================================
 elif page == t["nav_settings"]:
     st.markdown(f"<h1 class='journal-header'>{t['nav_settings']}</h1>", unsafe_allow_html=True)
-    st.text_input("Название клиники / лаборатории", value=st.session_state.get('clinic_name'))
-    st.text_input("ФИО Специалиста", value=st.session_state.get('doc_name'))
-    if st.button("Сохранить параметры"):
-        st.success("Параметры успешно обновлены.")
+    lbl_c = "Клиника / зертхана атауы" if selected_lang == "Қазақша" else "Название клиники / лаборатории"
+    lbl_d = "Маманның аты-жөні" if selected_lang == "Қазақша" else "ФИО Специалиста"
+    lbl_s = "Параметрлерді сақтау" if selected_lang == "Қазақша" else "Сохранить параметры"
+    lbl_ok = "Параметрлер сәтті жаңартылды." if selected_lang == "Қазақша" else "Параметры успешно обновлены."
+
+    new_clinic_val = st.text_input(lbl_c, value=st.session_state.get('clinic_name', 'ScanHemo Research Lab'))
+    new_doc_val = st.text_input(lbl_d, value=st.session_state.get('doc_name', 'Dr. Alex Smith'))
+    if st.button(lbl_s):
+        st.session_state["clinic_name"] = new_clinic_val
+        st.session_state["doc_name"] = new_doc_val
+        st.success(lbl_ok)
